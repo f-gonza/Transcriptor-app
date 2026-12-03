@@ -1,0 +1,256 @@
+import 'dart:async';
+
+import 'package:flutter/foundation.dart';
+import 'package:flutter/services.dart';
+import 'package:transcripcion_app/services/floatingBubble.dart';
+import 'package:transcripcion_app/services/keepAliveService.dart';
+import 'package:transcripcion_app/services/permissionsService.dart';
+import 'package:transcripcion_app/services/speechEngine.dart';
+import 'package:transcripcion_app/services/voskSpeechEngine.dart';
+
+/// Estados del grabador. Solo se puede iniciar desde [idle]; el resto son
+/// transiciones en curso, y el controlador ignora toques mientras duran
+/// (así no hay carreras si el usuario pulsa varias veces).
+enum RecorderStatus { idle, loadingModel, starting, recording, stopping }
+
+/// Mensaje para la UI (SnackBar), con acción opcional.
+class UiMessage {
+  final String text;
+  final String? actionLabel;
+  final VoidCallback? onAction;
+  const UiMessage(this.text, {this.actionLabel, this.onAction});
+}
+
+class TranscriptionController extends ChangeNotifier {
+  TranscriptionController({
+    SpeechEngine? engine,
+    PermissionsService? permissions,
+    KeepAliveService? keepAlive,
+    FloatingBubble? bubble,
+  })  : _engine = engine ?? VoskSpeechEngine(),
+        _permissions = permissions ?? PermissionsService(),
+        _keepAlive = keepAlive ?? KeepAliveService(),
+        _bubble = bubble ?? FloatingBubble();
+
+  final SpeechEngine _engine;
+  final PermissionsService _permissions;
+  final KeepAliveService _keepAlive;
+  final FloatingBubble _bubble;
+
+  final _messages = StreamController<UiMessage>.broadcast();
+  StreamSubscription<SpeechEvent>? _engineSub;
+  StreamSubscription<String>? _bubbleSub;
+
+  RecorderStatus _status = RecorderStatus.idle;
+  bool _engineReady = false;
+  bool _floatingEnabled = false;
+  bool _disposed = false;
+
+  final List<String> _segments = [];
+  String _partial = '';
+
+  // ---- Estado expuesto a la UI -------------------------------------------
+  RecorderStatus get status => _status;
+  bool get isRecording => _status == RecorderStatus.recording;
+  bool get isBusy => _status != RecorderStatus.idle && !isRecording;
+  bool get floatingEnabled => _floatingEnabled;
+
+  String get committedText => _segments.join(' ');
+  String get partialText => _partial;
+  bool get hasText => _segments.isNotEmpty || _partial.isNotEmpty;
+  String get fullText => [committedText, _partial].where((s) => s.isNotEmpty).join(' ');
+
+  Stream<UiMessage> get messages => _messages.stream;
+
+  // ---- Ciclo de vida -----------------------------------------------------
+
+  /// Llamar una vez al arrancar la app. Precarga el modelo para que la
+  /// primera grabación sea inmediata.
+  Future<void> init() async {
+    _engineSub = _engine.events.listen(_onSpeech);
+    _bubbleSub = _bubble.commands.listen(_onBubbleCommand);
+    await _ensureEngine();
+  }
+
+  Future<bool> _ensureEngine() async {
+    if (_engineReady) return true;
+    _setStatus(RecorderStatus.loadingModel);
+    try {
+      await _engine.init();
+      _engineReady = true;
+      return true;
+    } catch (e) {
+      debugPrint('Error cargando modelo: $e');
+      _emit(const UiMessage('No se pudo cargar el modelo de voz.'));
+      return false;
+    } finally {
+      if (_status == RecorderStatus.loadingModel) _setStatus(RecorderStatus.idle);
+    }
+  }
+
+  /// La app pasó a segundo plano. La grabación (si hay) sigue viva gracias
+  /// al servicio en primer plano; aquí mostramos la burbuja flotante.
+  Future<void> onAppBackgrounded() async {
+    if (_floatingEnabled && await _permissions.hasOverlay()) {
+      await _bubble.show();
+    }
+  }
+
+  /// La app volvió a primer plano: la burbuja sobra.
+  Future<void> onAppForegrounded() => _bubble.hide();
+
+  /// El sistema destruye la app (o se cierra): liberar todo y no dejar
+  /// micrófono ni notificación colgados.
+  Future<void> shutdown() async {
+    if (_disposed) return;
+    _disposed = true;
+    await _bubble.hide();
+    try {
+      if (_status == RecorderStatus.recording) await _engine.stop();
+    } catch (_) {}
+    await _keepAlive.stop();
+    await _engineSub?.cancel();
+    await _bubbleSub?.cancel();
+    await _engine.dispose();
+    await _messages.close();
+  }
+
+  @override
+  void dispose() {
+    unawaited(shutdown());
+    super.dispose();
+  }
+
+  // ---- Acciones ----------------------------------------------------------
+
+  Future<void> toggle() => isRecording ? stop() : start();
+
+  Future<void> start() async {
+    if (_status != RecorderStatus.idle) return;
+    _setStatus(RecorderStatus.starting);
+    try {
+      // 1) Permisos
+      final mic = await _permissions.ensureMicrophone();
+      if (mic != MicResult.granted) {
+        _emit(
+          mic == MicResult.permanentlyDenied
+              ? UiMessage(
+                  'El micrófono está bloqueado. Actívalo en Ajustes.',
+                  actionLabel: 'Ajustes',
+                  onAction: _permissions.openSettings,
+                )
+              : const UiMessage('Necesito el micrófono para transcribir.'),
+        );
+        _setStatus(RecorderStatus.idle);
+        return;
+      }
+      await _permissions.ensureNotifications();
+
+      // 2) Modelo (si el precalentamiento falló, reintenta aquí)
+      if (!await _ensureEngine()) {
+        _setStatus(RecorderStatus.idle);
+        return;
+      }
+      _setStatus(RecorderStatus.starting);
+
+      // 3) Servicio en primer plano ANTES de abrir el micrófono
+      if (!await _keepAlive.start()) {
+        _emit(const UiMessage('Android no permitió iniciar la grabación.'));
+        _setStatus(RecorderStatus.idle);
+        return;
+      }
+
+      // 4) Motor
+      await _engine.start();
+      _setStatus(RecorderStatus.recording);
+    } catch (e) {
+      debugPrint('Error al iniciar: $e');
+      await _keepAlive.stop();
+      _emit(const UiMessage('No se pudo iniciar la transcripción.'));
+      _setStatus(RecorderStatus.idle);
+    }
+  }
+
+  Future<void> stop() async {
+    if (_status != RecorderStatus.recording) return;
+    _setStatus(RecorderStatus.stopping);
+    try {
+      await _engine.stop();
+    } catch (e) {
+      debugPrint('Error al parar: $e');
+    } finally {
+      _commitPartial();
+      await _keepAlive.stop();
+      _setStatus(RecorderStatus.idle);
+    }
+  }
+
+  void clear() {
+    _segments.clear();
+    _partial = '';
+    notifyListeners();
+  }
+
+  /// Copia al portapapeles. Devuelve false si no había nada.
+  Future<bool> copy() async {
+    if (!hasText) return false;
+    await Clipboard.setData(ClipboardData(text: fullText));
+    return true;
+  }
+
+  /// Activa/desactiva la burbuja. Pide el permiso "sobre otras apps" la
+  /// primera vez.
+  Future<void> setFloatingEnabled(bool enabled) async {
+    if (enabled && !await _permissions.requestOverlay()) {
+      _emit(const UiMessage('Sin el permiso "sobre otras apps" no puedo mostrar la burbuja.'));
+      return;
+    }
+    _floatingEnabled = enabled;
+    notifyListeners();
+  }
+
+  // ---- Internos ----------------------------------------------------------
+
+  void _onSpeech(SpeechEvent e) {
+    if (e.isFinal) {
+      if (e.text.isNotEmpty) _segments.add(_capitalize(e.text));
+      _partial = '';
+    } else {
+      _partial = e.text;
+    }
+    notifyListeners();
+  }
+
+  void _commitPartial() {
+    if (_partial.isNotEmpty) {
+      _segments.add(_capitalize(_partial));
+      _partial = '';
+    }
+  }
+
+  String _capitalize(String s) => s.isEmpty ? s : s[0].toUpperCase() + s.substring(1);
+
+  void _onBubbleCommand(String cmd) {
+    switch (cmd) {
+      case 'toggle':
+        unawaited(toggle());
+      case 'hello': // la burbuja acaba de abrirse y pide el estado actual
+        unawaited(_bubble.pushStatus(_status.name));
+    }
+  }
+
+  void _setStatus(RecorderStatus s) {
+    _status = s;
+    unawaited(_bubble.pushStatus(s.name));
+    notifyListeners();
+  }
+
+  void _emit(UiMessage m) {
+    if (!_messages.isClosed) _messages.add(m);
+  }
+
+  @override
+  void notifyListeners() {
+    if (!_disposed) super.notifyListeners();
+  }
+}
