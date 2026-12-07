@@ -4,6 +4,7 @@ import 'package:flutter/material.dart';
 import 'package:transcripcion_app/cards/recordingCard.dart';
 import 'package:transcripcion_app/cards/textCard.dart';
 import 'package:transcripcion_app/controllers/transcriptionController.dart';
+import 'package:transcripcion_app/services/speechEngine.dart';
 import 'package:transcripcion_app/controllers/transcriptionScope.dart';
 import 'package:flutter_svg/flutter_svg.dart';
 
@@ -65,6 +66,28 @@ class _HomescreenState extends State<Homescreen> {
               color: Colors.white,
               size: 30,
             ),
+          ),
+        ),
+        Positioned(
+          left: 56,
+          top: 12,
+          child: Row(
+            children: [
+              for (final lang in SpeechLanguage.values)
+                Padding(
+                  padding: const EdgeInsets.only(right: 8),
+                  child: ChoiceChip(
+                    label: Text(lang.short),
+                    selected: controller.language == lang,
+                    // Solo se puede cambiar con la grabación parada.
+                    onSelected: controller.status == RecorderStatus.idle
+                        ? (_) => controller.setLanguage(lang)
+                        : null,
+                    selectedColor: const Color(0xFFFBC1E5),
+                    labelStyle: const TextStyle(fontWeight: FontWeight.bold),
+                  ),
+                ),
+            ],
           ),
         ),
         Column(

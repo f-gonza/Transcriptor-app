@@ -42,6 +42,7 @@ class TranscriptionController extends ChangeNotifier {
   StreamSubscription<String>? _bubbleSub;
 
   RecorderStatus _status = RecorderStatus.idle;
+  SpeechLanguage _language = SpeechLanguage.en;
   bool _engineReady = false;
   bool _floatingEnabled = false;
   bool _disposed = false;
@@ -54,6 +55,7 @@ class TranscriptionController extends ChangeNotifier {
   bool get isRecording => _status == RecorderStatus.recording;
   bool get isBusy => _status != RecorderStatus.idle && !isRecording;
   bool get floatingEnabled => _floatingEnabled;
+  SpeechLanguage get language => _language;
 
   String get committedText => _segments.join(' ');
   String get partialText => _partial;
@@ -76,7 +78,7 @@ class TranscriptionController extends ChangeNotifier {
     if (_engineReady) return true;
     _setStatus(RecorderStatus.loadingModel);
     try {
-      await _engine.init();
+      await _engine.load(_language);
       _engineReady = true;
       return true;
     } catch (e) {
@@ -182,6 +184,22 @@ class TranscriptionController extends ChangeNotifier {
       _commitPartial();
       await _keepAlive.stop();
       _setStatus(RecorderStatus.idle);
+    }
+  }
+
+  /// Cambia el idioma de reconocimiento (solo con la grabación parada).
+  /// Recarga el modelo; mientras tanto el estado es [RecorderStatus.loadingModel].
+  Future<void> setLanguage(SpeechLanguage lang) async {
+    if (_status != RecorderStatus.idle || lang == _language) return;
+    final previous = _language;
+    _language = lang;
+    _engineReady = false;
+    notifyListeners();
+    if (!await _ensureEngine()) {
+      // Falló: vuelve al idioma anterior, que sigue funcionando.
+      _language = previous;
+      _engineReady = false;
+      await _ensureEngine();
     }
   }
 
