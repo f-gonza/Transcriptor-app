@@ -45,17 +45,37 @@ class KeepAliveService {
   }
 
   /// Devuelve false si Android rechazó arrancar el servicio.
-  Future<bool> start() async {
+  ///
+  /// IMPORTANTE (Android 14+): un servicio de tipo micrófono solo puede
+  /// arrancarse con la app visible. Por eso el controlador lo arranca
+  /// "armado" al activar la burbuja (app abierta), y desde la burbuja solo
+  /// se abre/cierra el micrófono, sin tocar el servicio.
+  Future<bool> start({
+    String title = 'Transcriptor',
+    String text = 'Toca para volver a la app',
+  }) async {
     _ensureInit();
     if (await FlutterForegroundTask.isRunningService) return true;
     final result = await FlutterForegroundTask.startService(
       serviceId: 4242,
       serviceTypes: [ForegroundServiceTypes.microphone],
-      notificationTitle: 'Transcribiendo audio',
-      notificationText: 'Toca para volver a la app',
+      notificationTitle: title,
+      notificationText: text,
       callback: keepAliveCallback,
     );
     return result is ServiceRequestSuccess;
+  }
+
+  /// Cambia el texto de la notificación (estado visible sin abrir la app).
+  Future<void> updateText(String text) async {
+    try {
+      if (await FlutterForegroundTask.isRunningService) {
+        await FlutterForegroundTask.updateService(
+          notificationTitle: 'Transcriptor',
+          notificationText: text,
+        );
+      }
+    } catch (_) {}
   }
 
   Future<void> stop() async {
