@@ -33,6 +33,17 @@ class _TextcardState extends State<Textcard> {
         child: Column(
           mainAxisAlignment: MainAxisAlignment.spaceBetween,
           children: [
+            if (c.showingTranslation)
+              Padding(
+                padding: const EdgeInsets.fromLTRB(20, 14, 20, 0),
+                child: Align(
+                  alignment: Alignment.centerRight,
+                  child: Chip(
+                    label: Text('Traducción ${c.translationLabel}'),
+                    visualDensity: VisualDensity.compact,
+                  ),
+                ),
+              ),
             // Texto transcrito: se queda pegado abajo (reverse) para ver
             // siempre lo último. Lo parcial va en gris cursiva.
             Expanded(
@@ -46,16 +57,20 @@ class _TextcardState extends State<Textcard> {
                           TextSpan(
                             style: const TextStyle(fontSize: 18, color: Colors.black87),
                             children: [
-                              TextSpan(text: c.committedText),
-                              if (c.committedText.isNotEmpty && c.partialText.isNotEmpty)
-                                const TextSpan(text: ' '),
-                              TextSpan(
-                                text: c.partialText,
-                                style: const TextStyle(
-                                  fontStyle: FontStyle.italic,
-                                  color: Colors.black45,
+                              if (c.showingTranslation)
+                                TextSpan(text: c.displayText)
+                              else ...[
+                                TextSpan(text: c.committedText),
+                                if (c.committedText.isNotEmpty && c.partialText.isNotEmpty)
+                                  const TextSpan(text: ' '),
+                                TextSpan(
+                                  text: c.partialText,
+                                  style: const TextStyle(
+                                    fontStyle: FontStyle.italic,
+                                    color: Colors.black45,
+                                  ),
                                 ),
-                              ),
+                              ],
                             ],
                           ),
                         )
@@ -101,8 +116,23 @@ class _TextcardState extends State<Textcard> {
                       borderRadius: BorderRadius.circular(50),
                     ),
                     child: IconButton(
-                      onPressed: () {}, // TODO: traducción directa
-                      icon: Icon(Icons.translate, color: Colors.white),
+                      onPressed: c.hasText && !c.isRecording && !c.isTranslating
+                          ? c.toggleTranslation
+                          : null,
+                      tooltip: c.showingTranslation ? 'Ver original' : 'Traducir',
+                      icon: c.isTranslating
+                          ? const SizedBox(
+                              width: 22,
+                              height: 22,
+                              child: CircularProgressIndicator(
+                                strokeWidth: 2.5,
+                                color: Colors.white,
+                              ),
+                            )
+                          : Icon(
+                              c.showingTranslation ? Icons.undo : Icons.translate,
+                              color: Colors.white,
+                            ),
                     ),
                   ),
                   SizedBox(width: 20),

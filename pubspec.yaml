@@ -38,6 +38,7 @@ dependencies:
   flutter_overlay_window: ^1.0.2 # burbuja flotante (solo Android)
   flutter_foreground_task: ^9.1.0
   flutter_svg: ^2.0.9
+  google_mlkit_translation: ^0.13.0 # traducción offline (ML Kit)
 
 dev_dependencies:
   flutter_test:

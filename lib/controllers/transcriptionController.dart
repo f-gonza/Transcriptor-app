@@ -6,6 +6,7 @@ import 'package:transcripcion_app/services/floatingBubble.dart';
 import 'package:transcripcion_app/services/keepAliveService.dart';
 import 'package:transcripcion_app/services/permissionsService.dart';
 import 'package:transcripcion_app/services/speechEngine.dart';
+import 'package:transcripcion_app/services/translationService.dart';
 import 'package:transcripcion_app/services/voskSpeechEngine.dart';
 
 /// Estados del grabador. Solo se puede iniciar desde [idle]; el resto son
@@ -27,15 +28,18 @@ class TranscriptionController extends ChangeNotifier {
     PermissionsService? permissions,
     KeepAliveService? keepAlive,
     FloatingBubble? bubble,
+    TranslationService? translator,
   })  : _engine = engine ?? VoskSpeechEngine(),
         _permissions = permissions ?? PermissionsService(),
         _keepAlive = keepAlive ?? KeepAliveService(),
-        _bubble = bubble ?? FloatingBubble();
+        _bubble = bubble ?? FloatingBubble(),
+        _translator = translator ?? TranslationService();
 
   final SpeechEngine _engine;
   final PermissionsService _permissions;
   final KeepAliveService _keepAlive;
   final FloatingBubble _bubble;
+  final TranslationService _translator;
 
   final _messages = StreamController<UiMessage>.broadcast();
   StreamSubscription<SpeechEvent>? _engineSub;
@@ -47,6 +51,12 @@ class TranscriptionController extends ChangeNotifier {
   bool _floatingEnabled = false;
   bool _disposed = false;
   bool _inForeground = true;
+
+  // Traducción: se guarda aparte, el original nunca se pierde.
+  String? _translated;
+  bool _showTranslation = false;
+  bool _translating = false;
+  SpeechLanguage _textLanguage = SpeechLanguage.en; // idioma en que se grabó
   Timer? _errorTimer;
 
   static const _armedText = 'Burbuja lista: tócala para transcribir';
@@ -66,6 +76,16 @@ class TranscriptionController extends ChangeNotifier {
   String get partialText => _partial;
   bool get hasText => _segments.isNotEmpty || _partial.isNotEmpty;
   String get fullText => [committedText, _partial].where((s) => s.isNotEmpty).join(' ');
+
+  bool get isTranslating => _translating;
+  bool get showingTranslation => _showTranslation && _translated != null;
+
+  /// Lo que se ve en pantalla y lo que copia el botón copiar.
+  String get displayText => showingTranslation ? _translated! : fullText;
+
+  /// Etiqueta tipo "EN → ES" cuando se ve la traducción.
+  String get translationLabel =>
+      '${_textLanguage.short} → ${TranslationService.targetFor(_textLanguage).short}';
 
   Stream<UiMessage> get messages => _messages.stream;
 
@@ -139,6 +159,8 @@ class TranscriptionController extends ChangeNotifier {
 
   Future<void> start() async {
     if (_status != RecorderStatus.idle) return;
+    _resetTranslation();
+    _textLanguage = _language;
     _setStatus(RecorderStatus.starting);
     try {
       // 1) Permisos
@@ -223,13 +245,52 @@ class TranscriptionController extends ChangeNotifier {
   void clear() {
     _segments.clear();
     _partial = '';
+    _resetTranslation();
     notifyListeners();
+  }
+
+  void _resetTranslation() {
+    _translated = null;
+    _showTranslation = false;
+  }
+
+  /// Botón traducir: traduce el texto; si ya se ve la traducción, vuelve
+  /// al original. Descarga los modelos la primera vez (necesita internet).
+  Future<void> toggleTranslation() async {
+    if (_translating || isRecording || !hasText) return;
+    if (showingTranslation) {
+      _showTranslation = false;
+      notifyListeners();
+      return;
+    }
+    final target = TranslationService.targetFor(_textLanguage);
+    _translating = true;
+    notifyListeners();
+    try {
+      if (await _translator.ensureModels(_textLanguage, target)) {
+        _emit(const UiMessage('Idiomas descargados. Ya traduce sin internet.'));
+      }
+      _translated = await _translator.translate(
+        fullText,
+        source: _textLanguage,
+        target: target,
+      );
+      _showTranslation = true;
+    } catch (e) {
+      debugPrint('Error traduciendo: $e');
+      _emit(const UiMessage(
+        'No se pudo traducir. La primera vez hace falta internet para bajar el idioma.',
+      ));
+    } finally {
+      _translating = false;
+      notifyListeners();
+    }
   }
 
   /// Copia al portapapeles. Devuelve false si no había nada.
   Future<bool> copy() async {
     if (!hasText) return false;
-    await Clipboard.setData(ClipboardData(text: fullText));
+    await Clipboard.setData(ClipboardData(text: displayText));
     return true;
   }
 
