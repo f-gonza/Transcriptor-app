@@ -26,6 +26,12 @@ subprojects {
                 if (getNs?.invoke(ext) == null) {
                     setNs?.invoke(ext, "org.vosk.vosk_flutter")
                 }
+
+                // vosk_flutter (2023) compila contra Android 33, pero sus
+                // dependencias androidx exigen 34 o más.
+                ext.javaClass.methods.firstOrNull {
+                    it.name == "setCompileSdk" && it.parameterCount == 1
+                }?.invoke(ext, 36)
             }
         }
     }
